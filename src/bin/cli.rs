@@ -1,5 +1,8 @@
-use deflate_rs::gzip::compress_gzip;
-use std::{env, fs, io};
+use deflate_rs::{BType, gzip::gzip};
+use std::{
+    env, fs,
+    io::{self, Write},
+};
 
 fn main() -> io::Result<()> {
     let mut args = env::args();
@@ -9,8 +12,9 @@ fn main() -> io::Result<()> {
     let input = args.next().unwrap_or_else(show_usage);
 
     let data = fs::read(&input)?;
-    let compressed = compress_gzip(&data)?;
-    fs::write(format!("{input}.gz"), compressed)?;
+    let mut output = vec![];
+    gzip(&data, &mut output, BType::CompressedWithFixedHuffmanCodes)?;
+    io::stdout().write_all(&output)?;
 
     Ok(())
 }

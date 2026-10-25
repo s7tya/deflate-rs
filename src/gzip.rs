@@ -1,23 +1,22 @@
-use crate::compress;
-use std::io;
+use crate::{BType, encode};
+use std::io::{self, Write};
 
-pub fn compress_gzip(input: &[u8]) -> io::Result<Vec<u8>> {
-    let deflated = compress(input)?;
-
-    let mut output = vec![
+pub fn gzip<W: Write>(input: &[u8], output: &mut W, btype: BType) -> io::Result<()> {
+    output.write_all(&[
         0x1f, 0x8b, // gzip magic
         8,    // DEFLATE
         0,    // flags
         0, 0, 0, 0,   // mtime
         0,   // extra flags
         255, // OS unknown
-    ];
+    ])?;
 
-    output.extend(deflated);
-    output.extend(crc32(input).to_le_bytes());
-    output.extend((input.len() as u32).to_le_bytes());
+    encode(input, output, btype)?;
 
-    Ok(output)
+    output.write_all(&crc32(input).to_le_bytes())?;
+    output.write_all(&(input.len() as u32).to_le_bytes())?;
+
+    Ok(())
 }
 
 fn crc32(data: &[u8]) -> u32 {

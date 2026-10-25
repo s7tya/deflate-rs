@@ -1,7 +1,7 @@
-use crate::{BType, encode};
+use crate::{Level, encode};
 use std::io::{self, Write};
 
-pub fn gzip<W: Write>(input: &[u8], output: &mut W, btype: BType) -> io::Result<()> {
+pub fn gzip<W: Write>(input: &[u8], output: &mut W, level: Level) -> io::Result<()> {
     output.write_all(&[
         0x1f, 0x8b, // gzip magic
         8,    // DEFLATE
@@ -11,7 +11,7 @@ pub fn gzip<W: Write>(input: &[u8], output: &mut W, btype: BType) -> io::Result<
         255, // OS unknown
     ])?;
 
-    encode(input, output, btype)?;
+    encode(input, output, level)?;
 
     output.write_all(&crc32(input).to_le_bytes())?;
     output.write_all(&(input.len() as u32).to_le_bytes())?;

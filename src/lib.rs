@@ -73,14 +73,34 @@ fn assign_canonical_codes(lengths: &[u8]) -> Vec<u16> {
     codes
 }
 
-pub fn encode<W: Write>(input: &[u8], output: &mut W, btype: BType) -> io::Result<()> {
+pub enum Level {
+    NonCompressed,
+    CompressedWithFixedHuffmanCodesWithoutLZ77,
+    CompressedWithFixedHuffmanCodes,
+    CompressedWithDynamicHuffmanCodes,
+}
+
+impl Level {
+    fn btype(&self) -> BType {
+        match self {
+            Level::NonCompressed => BType::NonCompressed,
+            Level::CompressedWithFixedHuffmanCodesWithoutLZ77 => {
+                BType::CompressedWithFixedHuffmanCodes
+            }
+            Level::CompressedWithFixedHuffmanCodes => BType::CompressedWithFixedHuffmanCodes,
+            Level::CompressedWithDynamicHuffmanCodes => BType::CompressedWithDynamicHuffmanCodes,
+        }
+    }
+}
+
+pub fn encode<W: Write>(input: &[u8], output: &mut W, level: Level) -> io::Result<()> {
     let mut bit_writer = BitWriter::new(output);
 
-    match btype {
-        BType::NonCompressed => {
+    match level {
+        Level::NonCompressed => {
             if input.is_empty() {
                 bit_writer.write_bit(true)?;
-                bit_writer.write_bits_lsb(u64::from(u8::from(&btype)), 2)?;
+                bit_writer.write_bits_lsb(u64::from(u8::from(&level.btype())), 2)?;
                 bit_writer.align()?;
 
                 let len = 0_u16;
@@ -90,7 +110,7 @@ pub fn encode<W: Write>(input: &[u8], output: &mut W, btype: BType) -> io::Resul
                 let mut chunks = input.chunks((2_usize.pow(16)) - 1).peekable();
                 while let Some(data) = chunks.next() {
                     bit_writer.write_bit(chunks.peek().is_none())?;
-                    bit_writer.write_bits_lsb(u64::from(u8::from(&btype)), 2)?;
+                    bit_writer.write_bits_lsb(u64::from(u8::from(&level.btype())), 2)?;
 
                     bit_writer.align()?;
 
@@ -103,7 +123,7 @@ pub fn encode<W: Write>(input: &[u8], output: &mut W, btype: BType) -> io::Resul
                 }
             }
         }
-        BType::CompressedWithFixedHuffmanCodes => {
+        Level::CompressedWithFixedHuffmanCodesWithoutLZ77 => {
             let btype = BType::CompressedWithFixedHuffmanCodes;
 
             bit_writer.write_bit(true)?;
@@ -122,7 +142,67 @@ pub fn encode<W: Write>(input: &[u8], output: &mut W, btype: BType) -> io::Resul
                 FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS[256] as u32,
             )?;
         }
-        BType::CompressedWithDynamicHuffmanCodes | BType::Reserved => {}
+        Level::CompressedWithFixedHuffmanCodes => {
+            let btype = BType::CompressedWithFixedHuffmanCodes;
+
+            bit_writer.write_bit(true)?;
+            bit_writer.write_bits_lsb(u64::from(u8::from(&btype)), 2)?;
+
+            let huffman_codes = assign_canonical_codes(&FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS);
+
+            let mut i = 0;
+            while i < input.len() {
+                let mut longest: Option<(usize, usize)> = None;
+                for d in 1..usize::min(i, 32 * 1024) {
+                    let len = input[i..]
+                        .iter()
+                        .zip(&input[i - d..])
+                        .take_while(|(a, b)| a == b)
+                        .count();
+                    if len >= 3 && longest.is_none_or(|(_, best)| len > best) {
+                        longest = Some((d, len));
+                    }
+                }
+
+                if let Some((d, len)) = longest {
+                    {
+                        let (sym, extra) = encode_match_length(len as u16);
+                        bit_writer.write_bits_msb(
+                            huffman_codes[sym as usize].into(),
+                            FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS[sym as usize] as u32,
+                        )?;
+                        let extra_bits = LENGTH_EXTRA_BITS[(sym - 257) as usize];
+                        if extra_bits > 0 {
+                            bit_writer.write_bits_lsb(extra as u64, extra_bits as u32)?;
+                        }
+                    }
+
+                    {
+                        let (sym, extra) = encode_match_distance(d as u16);
+                        bit_writer.write_bits_msb(sym.into(), 5)?;
+                        let extra_bits = DISTANCE_EXTRA_BITS[sym as usize];
+                        if extra_bits > 0 {
+                            bit_writer.write_bits_lsb(extra as u64, extra_bits as u32)?;
+                        }
+                    }
+
+                    i += len;
+                } else {
+                    bit_writer.write_bits_msb(
+                        huffman_codes[input[i] as usize] as u64,
+                        FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS[input[i] as usize] as u32,
+                    )?;
+
+                    i += 1;
+                }
+            }
+
+            bit_writer.write_bits_msb(
+                huffman_codes[256] as u64,
+                FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS[256] as u32,
+            )?;
+        }
+        Level::CompressedWithDynamicHuffmanCodes => {}
     }
 
     bit_writer.finish()

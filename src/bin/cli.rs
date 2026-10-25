@@ -1,19 +1,29 @@
-use deflate_rs::{BType, gzip::gzip};
+use clap::Parser;
+use deflate_rs::{Level, gzip::gzip};
 use std::{
-    env, fs,
+    fs,
     io::{self, Write},
 };
 
+#[derive(Parser)]
+struct Args {
+    #[arg(short = 'l', long, default_value_t = 2, value_parser = clap::value_parser!(u8).range(0..=3))]
+    level: u8,
+    input: String,
+}
+
 fn main() -> io::Result<()> {
-    let mut args = env::args();
-    let program = args.next().unwrap();
-    let show_usage = || panic!("Usage: {program} <input>");
-
-    let input = args.next().unwrap_or_else(show_usage);
-
-    let data = fs::read(&input)?;
+    let args = Args::parse();
+    let level = match args.level {
+        0 => Level::NonCompressed,
+        1 => Level::CompressedWithFixedHuffmanCodesWithoutLZ77,
+        2 => Level::CompressedWithFixedHuffmanCodes,
+        3 => Level::CompressedWithDynamicHuffmanCodes,
+        _ => unreachable!(),
+    };
+    let data = fs::read(&args.input)?;
     let mut output = vec![];
-    gzip(&data, &mut output, BType::CompressedWithFixedHuffmanCodes)?;
+    gzip(&data, &mut output, level)?;
     io::stdout().write_all(&output)?;
 
     Ok(())

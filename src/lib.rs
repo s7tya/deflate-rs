@@ -1,8 +1,33 @@
-use crate::bit_writer::BitWriter;
+use crate::{
+    bit_writer::BitWriter,
+    consts::{
+        DISTANCE_BASE, DISTANCE_EXTRA_BITS, FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS, LENGTH_BASE,
+        LENGTH_EXTRA_BITS, MAX_BITS,
+    },
+};
 use std::io::{self, Write};
 
 pub(crate) mod bit_writer;
+pub(crate) mod consts;
 pub mod gzip;
+
+#[inline]
+pub(crate) const fn encode_match_length(len: u16) -> (u16, u16) {
+    let mut i = 0usize;
+    while i + 1 < LENGTH_BASE.len() && LENGTH_BASE[i + 1] <= len {
+        i += 1;
+    }
+    (257 + i as u16, len - LENGTH_BASE[i])
+}
+
+#[inline]
+pub(crate) const fn encode_match_distance(dist: u16) -> (u16, u16) {
+    let mut i = 0usize;
+    while i + 1 < DISTANCE_BASE.len() && DISTANCE_BASE[i + 1] <= dist {
+        i += 1;
+    }
+    (i as u16, dist - DISTANCE_BASE[i])
+}
 
 pub enum BType {
     NonCompressed,
@@ -21,27 +46,6 @@ impl From<&BType> for u8 {
         }
     }
 }
-
-const fn fixed_literal_or_length_code_lengths() -> [u8; 288] {
-    let mut lens = [0u8; 288];
-    let mut i = 0;
-    while i < 288 {
-        lens[i] = if i < 144 {
-            8
-        } else if i < 256 {
-            9
-        } else if i < 280 {
-            7
-        } else {
-            8
-        };
-        i += 1;
-    }
-    lens
-}
-
-const FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS: [u8; 288] = fixed_literal_or_length_code_lengths();
-const MAX_BITS: usize = 15;
 
 fn assign_canonical_codes(lengths: &[u8]) -> Vec<u16> {
     let mut bl_count = [0u16; MAX_BITS + 1];

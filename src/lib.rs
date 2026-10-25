@@ -52,7 +52,78 @@ impl<W: Write> BitWriter<W> {
         Ok(())
     }
 
-    pub fn finish(mut self) -> io::Result<()> {
-        self.align()
+    pub fn finish(mut self) -> io::Result<W> {
+        self.align()?;
+        Ok(self.w)
     }
+}
+
+pub struct Block<'input> {
+    pub bfinal: bool,
+    pub btype: BType<'input>,
+}
+
+impl<'input> Block<'input> {
+    pub fn new(bfinal: bool, btype: BType<'input>) -> Self {
+        Block { bfinal, btype }
+    }
+}
+
+pub enum BType<'input> {
+    NonCompressed { data: &'input [u8] },
+    CompressedWithFixedHuffmanCodes,
+    CompressedWithDynamicHuffmanCodes,
+    Reserved,
+}
+
+impl<'input> From<&BType<'input>> for u8 {
+    fn from(value: &BType) -> Self {
+        match value {
+            BType::NonCompressed { .. } => 0b00,
+            BType::CompressedWithFixedHuffmanCodes => 0b01,
+            BType::CompressedWithDynamicHuffmanCodes => 0b10,
+            BType::Reserved => 0b11,
+        }
+    }
+}
+
+fn write_block<W: Write>(bit_writer: &mut BitWriter<W>, block: &Block) -> io::Result<()> {
+    bit_writer.write_bit(block.bfinal)?;
+    bit_writer.write_bits_lsb(u64::from(u8::from(&block.btype)), 2)?;
+
+    match &block.btype {
+        BType::NonCompressed { data } => {
+            bit_writer.align()?;
+
+            let len = u16::try_from(data.len())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "block too large"))?;
+            bit_writer.w.write_all(&len.to_le_bytes())?;
+            bit_writer.w.write_all(&(!len).to_le_bytes())?;
+            bit_writer.w.write_all(data)?;
+        }
+        BType::CompressedWithFixedHuffmanCodes => {}
+        BType::CompressedWithDynamicHuffmanCodes => {}
+        BType::Reserved => {}
+    }
+
+    Ok(())
+}
+
+pub fn compress(input: &[u8]) -> io::Result<Vec<u8>> {
+    let mut chunks = input.chunks((1 << 16) - 1);
+    let mut blocks = vec![];
+
+    while let Some(chunk) = chunks.next() {
+        blocks.push(Block::new(
+            chunks.len() == 0,
+            BType::NonCompressed { data: chunk },
+        ));
+    }
+
+    let mut bit_writer = BitWriter::new(vec![]);
+    for block in blocks {
+        write_block(&mut bit_writer, &block)?
+    }
+
+    bit_writer.finish()
 }

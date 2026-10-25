@@ -1,5 +1,7 @@
 use std::io::{self, Write};
 
+pub mod gzip;
+
 pub struct BitWriter<W: Write> {
     pub w: W,
     bitpos: usize,

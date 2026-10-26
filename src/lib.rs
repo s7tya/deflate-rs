@@ -93,6 +93,40 @@ impl Level {
     }
 }
 
+#[derive(Debug, Clone)]
+enum Lz77Token {
+    Literal(u8),
+    Match { len: usize, dist: usize },
+}
+
+fn parse_lz77(input: &[u8]) -> Vec<Lz77Token> {
+    let mut lz77_tokens = vec![];
+    let mut i = 0;
+    while i < input.len() {
+        let mut longest: Option<(usize, usize)> = None;
+        for d in 1..usize::min(i, 32 * 1024) {
+            let len = input[i..]
+                .iter()
+                .zip(&input[i - d..])
+                .take_while(|(a, b)| a == b)
+                .count();
+            if len >= 3 && longest.is_none_or(|(_, best)| len > best) {
+                longest = Some((d, len));
+            }
+        }
+
+        if let Some((dist, len)) = longest {
+            lz77_tokens.push(Lz77Token::Match { len, dist });
+            i += len;
+        } else {
+            lz77_tokens.push(Lz77Token::Literal(input[i]));
+            i += 1;
+        }
+    }
+
+    lz77_tokens
+}
+
 pub fn encode<W: Write>(input: &[u8], output: &mut W, level: Level) -> io::Result<()> {
     let mut bit_writer = BitWriter::new(output);
 
@@ -149,51 +183,38 @@ pub fn encode<W: Write>(input: &[u8], output: &mut W, level: Level) -> io::Resul
             bit_writer.write_bits_lsb(u64::from(u8::from(&btype)), 2)?;
 
             let huffman_codes = assign_canonical_codes(&FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS);
+            let lz77_tokens = parse_lz77(input);
 
-            let mut i = 0;
-            while i < input.len() {
-                let mut longest: Option<(usize, usize)> = None;
-                for d in 1..usize::min(i, 32 * 1024) {
-                    let len = input[i..]
-                        .iter()
-                        .zip(&input[i - d..])
-                        .take_while(|(a, b)| a == b)
-                        .count();
-                    if len >= 3 && longest.is_none_or(|(_, best)| len > best) {
-                        longest = Some((d, len));
-                    }
-                }
-
-                if let Some((d, len)) = longest {
-                    {
-                        let (sym, extra) = encode_match_length(len as u16);
+            for token in lz77_tokens {
+                match token {
+                    Lz77Token::Literal(b) => {
                         bit_writer.write_bits_msb(
-                            huffman_codes[sym as usize].into(),
-                            FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS[sym as usize] as u32,
+                            huffman_codes[b as usize] as u64,
+                            FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS[b as usize] as u32,
                         )?;
-                        let extra_bits = LENGTH_EXTRA_BITS[(sym - 257) as usize];
-                        if extra_bits > 0 {
-                            bit_writer.write_bits_lsb(extra as u64, extra_bits as u32)?;
+                    }
+                    Lz77Token::Match { len, dist } => {
+                        {
+                            let (sym, extra) = encode_match_length(len as u16);
+                            bit_writer.write_bits_msb(
+                                huffman_codes[sym as usize].into(),
+                                FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS[sym as usize] as u32,
+                            )?;
+                            let extra_bits = LENGTH_EXTRA_BITS[(sym - 257) as usize];
+                            if extra_bits > 0 {
+                                bit_writer.write_bits_lsb(extra as u64, extra_bits as u32)?;
+                            }
+                        }
+
+                        {
+                            let (sym, extra) = encode_match_distance(dist as u16);
+                            bit_writer.write_bits_msb(sym.into(), 5)?;
+                            let extra_bits = DISTANCE_EXTRA_BITS[sym as usize];
+                            if extra_bits > 0 {
+                                bit_writer.write_bits_lsb(extra as u64, extra_bits as u32)?;
+                            }
                         }
                     }
-
-                    {
-                        let (sym, extra) = encode_match_distance(d as u16);
-                        bit_writer.write_bits_msb(sym.into(), 5)?;
-                        let extra_bits = DISTANCE_EXTRA_BITS[sym as usize];
-                        if extra_bits > 0 {
-                            bit_writer.write_bits_lsb(extra as u64, extra_bits as u32)?;
-                        }
-                    }
-
-                    i += len;
-                } else {
-                    bit_writer.write_bits_msb(
-                        huffman_codes[input[i] as usize] as u64,
-                        FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS[input[i] as usize] as u32,
-                    )?;
-
-                    i += 1;
                 }
             }
 

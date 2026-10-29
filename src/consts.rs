@@ -52,7 +52,10 @@ pub(crate) const FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS: [u8; 288] = {
     let mut lens = [0u8; 288];
     let mut i = 0;
     while i < 288 {
-        lens[i] = fixed_literal_or_length_code_length(i as u16);
+        // i < 288, so it fits in u16.
+        #[allow(clippy::cast_possible_truncation)]
+        let i_u16 = i as u16;
+        lens[i] = fixed_literal_or_length_code_length(i_u16);
         i += 1;
     }
     lens

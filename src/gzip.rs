@@ -1,5 +1,5 @@
 use crate::{Level, encode};
-use std::io::Write;
+use std::{error::Error, io::Write};
 
 pub fn gzip<W: Write>(input: &[u8], output: &mut W, level: Level) -> Result<(), Box<dyn Error>> {
     output.write_all(&[
@@ -14,7 +14,11 @@ pub fn gzip<W: Write>(input: &[u8], output: &mut W, level: Level) -> Result<(), 
     encode(input, output, level)?;
 
     output.write_all(&crc32(input).to_le_bytes())?;
-    output.write_all(&(input.len() as u32).to_le_bytes())?;
+
+    // ISIZE stores the input size modulo 2^32, as required by RFC 1952.
+    #[allow(clippy::cast_possible_truncation)]
+    let input_len = input.len() as u32;
+    output.write_all(&(input_len).to_le_bytes())?;
 
     Ok(())
 }

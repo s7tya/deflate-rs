@@ -191,7 +191,8 @@ pub fn encode<W: Write>(input: &[u8], output: &mut W, level: Level) -> Result<()
             let litlen_len = &FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS;
             let litlen_codes = assign_canonical_codes(litlen_len);
             let dist_len = [5u8; 32];
-            let dist_codes: [u16; 32] = std::array::from_fn(|i| i as u16);
+            // i < 32, so it fits in u16.
+            let dist_codes: [u16; 32] = std::array::from_fn(|i| i.try_into().unwrap());
 
             bit_writer.write_lz77_tokens_using_huffman_codes(
                 &tokens,
@@ -274,9 +275,9 @@ pub fn encode<W: Write>(input: &[u8], output: &mut W, level: Level) -> Result<()
                 .map(|i| i + 1)
                 .unwrap_or(0)
                 .max(4);
-            let hclen = cl_n - 4;
+            let hclen = (cl_n - 4).try_into()?;
 
-            bit_writer.write_bits_lsb(hclen as u16, 4)?;
+            bit_writer.write_bits_lsb(hclen, 4)?;
 
             for &sym in &CL_ORDER[..cl_n] {
                 bit_writer.write_bits_lsb(cl_len[sym] as u16, 3)?;
@@ -327,10 +328,12 @@ fn rle(input: &[u8]) -> Vec<(u8, Option<(u16, u8)>)> {
             while run > 0 {
                 if run >= 11 {
                     let r = usize::min(run, 138);
-                    output.push((18, Some(((r - 11) as u16, 7))));
+                    // r <= 138, so r - 11 fits in u16.
+                    output.push((18, Some(((r - 11).try_into().unwrap(), 7))));
                     run -= r;
                 } else if run >= 3 {
-                    output.push((17, Some(((run - 3) as u16, 3))));
+                    // 3 <= run < 11, so run - 3 fits in u16.
+                    output.push((17, Some(((run - 3).try_into().unwrap(), 3))));
                     run = 0;
                 } else {
                     output.push((0, None));
@@ -342,7 +345,8 @@ fn rle(input: &[u8]) -> Vec<(u8, Option<(u16, u8)>)> {
             while run > 0 {
                 if prev == Some(v) && run >= 3 {
                     let r = usize::min(run, 6);
-                    output.push((16, Some(((r - 3) as u16, 2))));
+                    // r <= 6, so r - 3 fits in u16.
+                    output.push((16, Some(((r - 3).try_into().unwrap(), 2))));
                     run -= r;
                 } else {
                     output.push((v, None));

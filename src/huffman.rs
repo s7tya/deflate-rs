@@ -1,5 +1,5 @@
 use crate::consts::{DISTANCE_BASE, LENGTH_BASE, MAX_BITS};
-use std::{cmp::Reverse, collections::BinaryHeap, ops};
+use std::{cmp::Reverse, collections::BinaryHeap};
 
 #[inline]
 pub(crate) const fn encode_match_length(len: u16) -> (u16, u16) {
@@ -45,25 +45,21 @@ pub(crate) fn assign_canonical_codes(lengths: &[u8]) -> Vec<u16> {
     codes
 }
 
-pub(crate) trait HuffmanFreq: Ord + Copy + ops::Add<Output = Self> + Into<usize> {}
-
-impl<T: Ord + Copy + ops::Add<Output = T> + Into<usize>> HuffmanFreq for T {}
-
 #[derive(Debug, PartialEq, Eq)]
-enum HuffmanNode<T> {
+enum HuffmanNode {
     Leaf {
         sym: usize,
-        freq: T,
+        freq: usize,
     },
     Internal {
         left_idx: usize,
         right_idx: usize,
-        freq: T,
+        freq: usize,
     },
 }
 
-impl<T: HuffmanFreq> HuffmanNode<T> {
-    fn freq(&self) -> T {
+impl HuffmanNode {
+    fn freq(&self) -> usize {
         match *self {
             HuffmanNode::Leaf { freq, .. } => freq,
             HuffmanNode::Internal { freq, .. } => freq,
@@ -71,7 +67,7 @@ impl<T: HuffmanFreq> HuffmanNode<T> {
     }
 }
 
-pub(crate) fn huffman_lengths<const N: usize, T: HuffmanFreq>(input: &[T; N]) -> [usize; N] {
+pub(crate) fn huffman_lengths<const N: usize>(input: &[usize; N]) -> [u8; N] {
     let mut nodes: Vec<_> = input
         .iter()
         .enumerate()
@@ -81,7 +77,7 @@ pub(crate) fn huffman_lengths<const N: usize, T: HuffmanFreq>(input: &[T; N]) ->
     let mut queue = BinaryHeap::new();
     for (idx, node) in nodes.iter().enumerate() {
         let freq = node.freq();
-        if freq.into() == 0 {
+        if freq == 0 {
             continue;
         }
 
@@ -104,12 +100,7 @@ pub(crate) fn huffman_lengths<const N: usize, T: HuffmanFreq>(input: &[T; N]) ->
         queue.push(Reverse((freq, idx)));
     }
 
-    fn dfs<T: HuffmanFreq>(
-        nodes: &[HuffmanNode<T>],
-        idx: usize,
-        depth: usize,
-        lengths: &mut [usize],
-    ) {
+    fn dfs(nodes: &[HuffmanNode], idx: usize, depth: u8, lengths: &mut [u8]) {
         match nodes[idx] {
             HuffmanNode::Leaf { sym, .. } => {
                 lengths[sym] = depth;
@@ -125,7 +116,6 @@ pub(crate) fn huffman_lengths<const N: usize, T: HuffmanFreq>(input: &[T; N]) ->
         }
     }
 
-    debug_assert!(queue.len() == 1);
     let mut lengths = [0; N];
     let Some(Reverse((_, root))) = queue.pop() else {
         return lengths;

@@ -1,6 +1,7 @@
 use clap::Parser;
 use deflate_rs::{Level, gzip::gzip};
 use std::{
+    error::Error,
     fs,
     io::{self, Write},
 };
@@ -12,7 +13,7 @@ struct Args {
     input: String,
 }
 
-fn main() -> io::Result<()> {
+fn main() -> Result<(), Box<dyn Error>> {
     let args = Args::parse();
     let level = match args.level {
         0 => Level::NonCompressed,

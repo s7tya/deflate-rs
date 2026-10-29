@@ -1,7 +1,7 @@
 use crate::{Level, encode};
-use std::io::{self, Write};
+use std::io::Write;
 
-pub fn gzip<W: Write>(input: &[u8], output: &mut W, level: Level) -> io::Result<()> {
+pub fn gzip<W: Write>(input: &[u8], output: &mut W, level: Level) -> Result<(), Box<dyn Error>> {
     output.write_all(&[
         0x1f, 0x8b, // gzip magic
         8,    // DEFLATE

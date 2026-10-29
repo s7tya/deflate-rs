@@ -1,3 +1,5 @@
+#![deny(clippy::cast_possible_truncation)]
+
 use crate::{
     bit_writer::BitWriter,
     consts::{DISTANCE_EXTRA_BITS, FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS, LENGTH_EXTRA_BITS},
@@ -5,7 +7,10 @@ use crate::{
         assign_canonical_codes, encode_match_distance, encode_match_length, huffman_lengths,
     },
 };
-use std::io::{self, Write};
+use std::{
+    error::Error,
+    io::{self, Write},
+};
 
 pub(crate) mod bit_writer;
 pub(crate) mod consts;
@@ -53,14 +58,14 @@ impl Level {
 #[derive(Debug, Clone)]
 enum Lz77Token {
     Literal(u8),
-    Match { len: usize, dist: usize },
+    Match { len: u16, dist: u16 },
 }
 
 fn parse_lz77(input: &[u8]) -> Vec<Lz77Token> {
     let mut lz77_tokens = vec![];
     let mut i = 0;
     while i < input.len() {
-        let mut longest: Option<(usize, usize)> = None;
+        let mut longest: Option<(u16, u16)> = None;
         for d in 1..=usize::min(i, 32 * 1024) {
             let len = input[i..]
                 .iter()
@@ -68,8 +73,8 @@ fn parse_lz77(input: &[u8]) -> Vec<Lz77Token> {
                 .take(258)
                 .take_while(|(a, b)| a == b)
                 .count();
-            if len >= 3 && longest.is_none_or(|(_, best)| len > best) {
-                longest = Some((d, len));
+            if len >= 3 && longest.is_none_or(|(_, best)| len > best as usize) {
+                longest = Some((d as u16, len as u16));
             }
         }
 
@@ -78,7 +83,7 @@ fn parse_lz77(input: &[u8]) -> Vec<Lz77Token> {
             debug_assert!((1..=(32 * 1024)).contains(&dist));
 
             lz77_tokens.push(Lz77Token::Match { len, dist });
-            i += len;
+            i += len as usize;
         } else {
             lz77_tokens.push(Lz77Token::Literal(input[i]));
             i += 1;
@@ -100,33 +105,24 @@ impl<W: Write> BitWriter<W> {
         for token in tokens {
             match *token {
                 Lz77Token::Literal(b) => {
-                    self.write_bits_msb(
-                        litlen_codes[b as usize] as u64,
-                        litlen_len[b as usize] as u32,
-                    )?;
+                    self.write_bits_msb(litlen_codes[b as usize], litlen_len[b as usize])?;
                 }
                 Lz77Token::Match { len, dist } => {
                     {
-                        let (sym, extra) = encode_match_length(len as u16);
-                        self.write_bits_msb(
-                            litlen_codes[sym as usize].into(),
-                            litlen_len[sym as usize] as u32,
-                        )?;
+                        let (sym, extra) = encode_match_length(len);
+                        self.write_bits_msb(litlen_codes[sym as usize], litlen_len[sym as usize])?;
                         let extra_bits = LENGTH_EXTRA_BITS[(sym - 257) as usize];
                         if extra_bits > 0 {
-                            self.write_bits_lsb(extra as u64, extra_bits as u32)?;
+                            self.write_bits_lsb(extra, extra_bits)?;
                         }
                     }
 
                     {
-                        let (sym, extra) = encode_match_distance(dist as u16);
-                        self.write_bits_msb(
-                            dist_codes[sym as usize].into(),
-                            dist_len[sym as usize].into(),
-                        )?;
+                        let (sym, extra) = encode_match_distance(dist);
+                        self.write_bits_msb(dist_codes[sym as usize], dist_len[sym as usize])?;
                         let extra_bits = DISTANCE_EXTRA_BITS[sym as usize];
                         if extra_bits > 0 {
-                            self.write_bits_lsb(extra as u64, extra_bits as u32)?;
+                            self.write_bits_lsb(extra, extra_bits)?;
                         }
                     }
                 }
@@ -137,14 +133,14 @@ impl<W: Write> BitWriter<W> {
     }
 }
 
-pub fn encode<W: Write>(input: &[u8], output: &mut W, level: Level) -> io::Result<()> {
+pub fn encode<W: Write>(input: &[u8], output: &mut W, level: Level) -> Result<(), Box<dyn Error>> {
     let mut bit_writer = BitWriter::new(output);
 
     match level {
         Level::NonCompressed => {
             if input.is_empty() {
                 bit_writer.write_bit(true)?;
-                bit_writer.write_bits_lsb(u64::from(u8::from(&level.btype())), 2)?;
+                bit_writer.write_bits_lsb(u8::from(&level.btype()) as u16, 2)?;
                 bit_writer.align()?;
 
                 let len = 0_u16;
@@ -154,7 +150,7 @@ pub fn encode<W: Write>(input: &[u8], output: &mut W, level: Level) -> io::Resul
                 let mut chunks = input.chunks((2_usize.pow(16)) - 1).peekable();
                 while let Some(data) = chunks.next() {
                     bit_writer.write_bit(chunks.peek().is_none())?;
-                    bit_writer.write_bits_lsb(u64::from(u8::from(&level.btype())), 2)?;
+                    bit_writer.write_bits_lsb(u8::from(&level.btype()) as u16, 2)?;
 
                     bit_writer.align()?;
 
@@ -171,26 +167,24 @@ pub fn encode<W: Write>(input: &[u8], output: &mut W, level: Level) -> io::Resul
             let btype = BType::CompressedWithFixedHuffmanCodes;
 
             bit_writer.write_bit(true)?;
-            bit_writer.write_bits_lsb(u64::from(u8::from(&btype)), 2)?;
+            bit_writer.write_bits_lsb(u8::from(&btype) as u16, 2)?;
 
             let code = assign_canonical_codes(&FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS);
 
             for &b in input {
                 bit_writer.write_bits_msb(
-                    code[b as usize] as u64,
-                    FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS[b as usize] as u32,
+                    code[b as usize],
+                    FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS[b as usize],
                 )?;
             }
-            bit_writer.write_bits_msb(
-                code[256] as u64,
-                FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS[256] as u32,
-            )?;
+
+            bit_writer.write_bits_msb(code[256], FIXED_LITERAL_OR_LENGTH_CODE_LENGTHS[256])?;
         }
         Level::CompressedWithFixedHuffmanCodes => {
             let btype = BType::CompressedWithFixedHuffmanCodes;
 
             bit_writer.write_bit(true)?;
-            bit_writer.write_bits_lsb(u64::from(u8::from(&btype)), 2)?;
+            bit_writer.write_bits_lsb(u8::from(&btype) as u16, 2)?;
 
             let tokens = parse_lz77(input);
 
@@ -206,13 +200,13 @@ pub fn encode<W: Write>(input: &[u8], output: &mut W, level: Level) -> io::Resul
                 &dist_len,
                 &dist_codes,
             )?;
-            bit_writer.write_bits_msb(litlen_codes[256] as u64, litlen_len[256] as u32)?;
+            bit_writer.write_bits_msb(litlen_codes[256], litlen_len[256])?;
         }
         Level::CompressedWithDynamicHuffmanCodes => {
             let btype = BType::CompressedWithDynamicHuffmanCodes;
 
             bit_writer.write_bit(true)?;
-            bit_writer.write_bits_lsb(u64::from(u8::from(&btype)), 2)?;
+            bit_writer.write_bits_lsb(u8::from(&btype) as u16, 2)?;
 
             let tokens = parse_lz77(input);
             let (mut litlen_freq, dist_freq) = tokens.iter().fold(
@@ -223,8 +217,8 @@ pub fn encode<W: Write>(input: &[u8], output: &mut W, level: Level) -> io::Resul
                             litlen_freq[b as usize] += 1;
                         }
                         Lz77Token::Match { len, dist } => {
-                            let (len_sym, _) = encode_match_length(len as u16);
-                            let (dist_sym, _) = encode_match_distance(dist as u16);
+                            let (len_sym, _) = encode_match_length(len);
+                            let (dist_sym, _) = encode_match_distance(dist);
                             litlen_freq[len_sym as usize] += 1;
                             dist_freq[dist_sym as usize] += 1;
                         }
@@ -250,17 +244,16 @@ pub fn encode<W: Write>(input: &[u8], output: &mut W, level: Level) -> io::Resul
                 .map(|i| i + 1)
                 .unwrap_or(0)
                 .max(1);
-            let hlit = litlen_n - 257;
-            let hdist = dist_n - 1;
+            let hlit = (litlen_n - 257).try_into()?;
+            let hdist = (dist_n - 1).try_into()?;
 
-            bit_writer.write_bits_lsb(hlit as u64, 5)?;
-            bit_writer.write_bits_lsb(hdist as u64, 5)?;
+            bit_writer.write_bits_lsb(hlit, 5)?;
+            bit_writer.write_bits_lsb(hdist, 5)?;
 
             let lengths: Vec<_> = litlen_len[..litlen_n]
                 .iter()
                 .copied()
                 .chain(dist_len[..dist_n].iter().copied())
-                .map(|x| x as u8)
                 .collect();
 
             let rle_tokens = rle(lengths.as_slice());
@@ -283,27 +276,21 @@ pub fn encode<W: Write>(input: &[u8], output: &mut W, level: Level) -> io::Resul
                 .max(4);
             let hclen = cl_n - 4;
 
-            bit_writer.write_bits_lsb(hclen as u64, 4)?;
+            bit_writer.write_bits_lsb(hclen as u16, 4)?;
 
             for &sym in &CL_ORDER[..cl_n] {
-                bit_writer.write_bits_lsb(cl_len[sym] as u64, 3)?;
+                bit_writer.write_bits_lsb(cl_len[sym] as u16, 3)?;
             }
 
-            let cl_len: Vec<_> = cl_len.into_iter().map(|x| x as u8).collect();
             let huffman_codes = assign_canonical_codes(&cl_len);
 
             for (code, extra) in rle_tokens {
-                bit_writer.write_bits_msb(
-                    huffman_codes[code as usize] as u64,
-                    cl_len[code as usize] as u32,
-                )?;
+                bit_writer.write_bits_msb(huffman_codes[code as usize], cl_len[code as usize])?;
                 if let Some((extra, bits)) = extra {
-                    bit_writer.write_bits_lsb(extra as u64, bits as u32)?;
+                    bit_writer.write_bits_lsb(extra, bits)?;
                 }
             }
 
-            let litlen_len: Vec<_> = litlen_len.iter().map(|&x| x as u8).collect();
-            let dist_len: Vec<_> = dist_len.iter().map(|&x| x as u8).collect();
             let litlen_codes = assign_canonical_codes(&litlen_len);
             let dist_codes = assign_canonical_codes(&dist_len);
 
@@ -315,14 +302,16 @@ pub fn encode<W: Write>(input: &[u8], output: &mut W, level: Level) -> io::Resul
                 &dist_codes,
             )?;
 
-            bit_writer.write_bits_msb(litlen_codes[256].into(), litlen_len[256].into())?;
+            bit_writer.write_bits_msb(litlen_codes[256], litlen_len[256])?;
         }
     }
 
-    bit_writer.finish()
+    bit_writer.finish()?;
+
+    Ok(())
 }
 
-fn rle(input: &[u8]) -> Vec<(u8, Option<(u8, u8)>)> {
+fn rle(input: &[u8]) -> Vec<(u8, Option<(u16, u8)>)> {
     let mut output = vec![];
     let mut prev = None;
     let mut i = 0;
@@ -338,10 +327,10 @@ fn rle(input: &[u8]) -> Vec<(u8, Option<(u8, u8)>)> {
             while run > 0 {
                 if run >= 11 {
                     let r = usize::min(run, 138);
-                    output.push((18, Some(((r - 11) as u8, 7))));
+                    output.push((18, Some(((r - 11) as u16, 7))));
                     run -= r;
                 } else if run >= 3 {
-                    output.push((17, Some(((run - 3) as u8, 3))));
+                    output.push((17, Some(((run - 3) as u16, 3))));
                     run = 0;
                 } else {
                     output.push((0, None));
@@ -353,7 +342,7 @@ fn rle(input: &[u8]) -> Vec<(u8, Option<(u8, u8)>)> {
             while run > 0 {
                 if prev == Some(v) && run >= 3 {
                     let r = usize::min(run, 6);
-                    output.push((16, Some(((r - 3) as u8, 2))));
+                    output.push((16, Some(((r - 3) as u16, 2))));
                     run -= r;
                 } else {
                     output.push((v, None));

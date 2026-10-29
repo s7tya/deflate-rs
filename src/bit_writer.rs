@@ -28,14 +28,14 @@ impl<W: Write> BitWriter<W> {
         Ok(())
     }
 
-    pub(crate) fn write_bits_lsb(&mut self, value: u64, n: u32) -> io::Result<()> {
+    pub(crate) fn write_bits_lsb(&mut self, value: u16, n: u8) -> io::Result<()> {
         for i in 0..n {
             self.write_bit(((value >> i) & 1) != 0)?;
         }
         Ok(())
     }
 
-    pub(crate) fn write_bits_msb(&mut self, value: u64, n: u32) -> io::Result<()> {
+    pub(crate) fn write_bits_msb(&mut self, value: u16, n: u8) -> io::Result<()> {
         for i in (0..n).rev() {
             self.write_bit(((value >> i) & 1) != 0)?;
         }
